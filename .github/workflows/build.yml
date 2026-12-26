@@ -1,0 +1,48 @@
+name: Build ban do offline Nghe An
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['data/**', 'scripts/**', '.github/workflows/**']
+  schedule:
+    - cron: '17 19 1 * *'      # cập nhật hằng tháng (ngày 2, 02:17 giờ VN)
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install shapely
+      - name: Cai pmtiles CLI
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          U=$(gh api repos/protomaps/go-pmtiles/releases/latest --jq '.assets[] | select(.name|test("Linux_x86_64.tar.gz$")) | .browser_download_url')
+          echo "$U"; curl -sSL "$U" | tar xz -C /usr/local/bin pmtiles; pmtiles version || true
+      - name: Tim ban build Protomaps moi nhat
+        run: |
+          for i in $(seq 0 20); do D=$(date -u -d "-$i day" +%Y%m%d); if curl -sfI "https://build.protomaps.com/$D.pmtiles" >/dev/null; then echo "PM_BUILD=$D" >> $GITHUB_ENV; echo "Build $D"; break; fi; done
+      - name: Cat vung Nghe An (OSM, z0-15)
+        run: pmtiles extract "https://build.protomaps.com/$PM_BUILD.pmtiles" nghean.pmtiles --region=data/nghean.geojson --maxzoom=15 --download-threads=8 && ls -la nghean.pmtiles
+      - name: Cache tile ve tinh
+        uses: actions/cache@v4
+        with: { path: cache/sat, key: sat-s2-2016-v1 }
+      - name: Chia goi theo xa
+        run: python scripts/build.py nghean.pmtiles site
+      - run: touch site/.nojekyll && du -sh site site/osm site/sat
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
